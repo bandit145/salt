@@ -30,6 +30,7 @@ def __virtual__():
 
 def _save_state(opts, details):
     _id = __context__["dummy_proxy"]["id"]
+    os.makedirs(opts["cachedir"], exist_ok=True)
     cachefile = os.path.join(opts["cachedir"], f"dummy-proxy-{_id}.cache")
     with salt.utils.files.fopen(cachefile, "wb") as pck:
         pck.write(salt.utils.msgpack.packb(details, use_bin_type=True))

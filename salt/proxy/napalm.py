@@ -194,15 +194,24 @@ def init(opts):
     """
     Opens the connection with the network device.
     """
-    napalm_device = salt.utils.napalm.get_device(opts)
-    __context__["napalm_device"] = {
-        "opts": opts,
-        "id": opts["id"],
-        "network_device": napalm_device,
-        "details": {"initialized": True},
-    }
-    return True
-
+    try:
+        napalm_device = salt.utils.napalm.get_device(opts)
+        __context__["napalm_device"] = {
+                "opts": opts,
+                "id": opts["id"],
+                "network_device": napalm_device,
+                "details": {"initialized": True},
+        }
+        return True
+    except Exception as error: # pylint: disable=broad-except
+        __context__["napalm_device"] = {
+                "opts": opts,
+                "id": opts["id"],
+                "network_device": {},
+                "details": {"initialized": True},
+        }
+        log.warning("Unable to run init: %s", error)
+        return False
 
 def alive(opts):
     """
@@ -225,7 +234,7 @@ def alive(opts):
         # we don't want overly request connection reestablishment
         # NOTE: revisit this if IOS is still not stable
         #       and return False to force reconnection
-        return True
+        return False
     flag = is_alive_ret.get("out", {}).get("is_alive", False)
     log.debug("Is %s still alive? %s", opts.get("id"), "Yes." if flag else "No.")
     return flag

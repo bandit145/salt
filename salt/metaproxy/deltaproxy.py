@@ -82,7 +82,7 @@ def post_master_init(self, master):
         self.opts["master"] = master
 
         tag = "salt/deltaproxy/start"
-        self._fire_master(tag=tag)
+        yield self._fire_master_main(tag=tag)
 
     if "proxy" not in self.opts["pillar"] and "proxy" not in self.opts:
         errmsg = (
@@ -306,7 +306,9 @@ def post_master_init(self, master):
                     ),  # by default, check once per minute
                     "jid_include": True,
                     "maxrunning": 1,
-                    "return_job": False,
+                    "splay": 30,
+                    "return_job": True,
+                    "local_return": True,
                     "kwargs": {"proxy_name": fq_proxyname},
                 }
             },
@@ -454,7 +456,7 @@ def subproxy_post_master_init(minion_id, uid, opts, main_proxy, main_utils):
         {
             "pillar": proxy_pillar,
             "grains": proxy_grains,
-            "hash_id": opts["id"],
+            "hash_id": opts._global_opts["id"],
         }
     )
 
@@ -574,7 +576,9 @@ def subproxy_post_master_init(minion_id, uid, opts, main_proxy, main_utils):
                     ),  # by default, check once per minute
                     "jid_include": True,
                     "maxrunning": 1,
-                    "return_job": False,
+                    "splay": 30,
+                    "local_return": True,
+                    "return_job": True,
                     "kwargs": {"proxy_name": _fq_proxyname},
                 }
             },
@@ -1089,6 +1093,7 @@ def handle_decoded_payload(self, data):
             name=name,
         )
 
+    process.minion_id = self.id
     if multiprocessing_enabled:
         with default_signals(signal.SIGINT, signal.SIGTERM):
             # Reset current signals before starting the process in
@@ -1120,12 +1125,12 @@ def target_load(self, load):
             return False
         if load["tgt_type"] in ("grain", "grain_pcre", "pillar"):
             delimiter = load.get("delimiter", DEFAULT_TARGET_DELIM)
-            if not match_func(load["tgt"], delimiter=delimiter, opts=self.opts):
+            if not match_func(load["tgt"], delimiter=delimiter, opts=self.opts.get_minion(self.id)):
                 return False
-        elif not match_func(load["tgt"], opts=self.opts):
+        elif not match_func(load["tgt"], opts=self.opts.get_minion(self.id)):
             return False
     else:
-        if not self.matchers["glob_match.match"](load["tgt"], opts=self.opts):
+        if not self.matchers["glob_match.match"](load["tgt"], opts=self.opts.get_minion(self.id)):
             return False
 
     return True

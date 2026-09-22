@@ -15,6 +15,11 @@ import shutil
 import sys
 import tempfile
 import textwrap
+import concurrent.futures
+import threading
+import time
+import random
+import sys
 
 import pytest
 
@@ -1794,3 +1799,174 @@ class LazyLoaderRefreshFileMappingTest(TestCase):
         loader = self.__init_loader()
         assert ".pyx" not in loader.suffix_map
         assert ".pyx" not in loader.suffix_order
+
+class LazyLoaderThreadSafety(TestCase):
+    """
+    Test the loader
+    """
+
+    module_name = "lazyloaderthreadsafety"
+    utils_name = "my_utils"
+    saltenvs = ["base", "dev", "blah"]
+    minions = 2
+    stop_event = threading.Event()
+
+    @classmethod
+    def setUpClass(cls):
+        cls.opts = salt.config.minion_config(None)
+        cls.opts["grains"] = salt.loader.grains(cls.opts)
+
+        cls.pool = concurrent.futures.ThreadPoolExecutor()
+        if not os.path.isdir(RUNTIME_VARS.TMP):
+            os.makedirs(RUNTIME_VARS.TMP)
+
+    def setUp(self):
+        # Setup the module
+        self.module_dirs = []
+        self.module_files = []
+        self.util_dirs = []
+        self.util_files =[]
+
+        self.module_dir = tempfile.mkdtemp(dir=RUNTIME_VARS.TMP)
+        self.module_file = os.path.join(self.module_dir, f"{self.module_name}.py")
+        with salt.utils.files.fopen(self.module_file, "w") as fh:
+            fh.write(salt.utils.stringutils.to_str(loader_template_module))
+            fh.flush()
+            os.fsync(fh.fileno())
+
+        self.utils_dir = tempfile.mkdtemp(dir=RUNTIME_VARS.TMP)
+        self.utils_file = os.path.join(self.utils_dir, f"{self.utils_name}.py")
+        with salt.utils.files.fopen(self.utils_file, "w") as fh:
+            fh.write(salt.utils.stringutils.to_str(loader_template_utils))
+            fh.flush()
+            os.fsync(fh.fileno())
+
+        for env in self.saltenvs:
+            self.module_dirs.append(tempfile.mkdtemp(dir=RUNTIME_VARS.TMP))
+            self.util_dirs.append(tempfile.mkdtemp(dir=RUNTIME_VARS.TMP))
+
+        for module_dir in self.module_dirs:
+            template_module = f"""
+import my_utils
+def test():
+    return '{module_dir}'
+def run():
+  return my_utils.run()
+"""
+
+            module_file = os.path.join(module_dir, f"{self.module_name}.py")
+            self.module_files.append(module_file)
+            with salt.utils.files.fopen(module_file, "w") as fh:
+                fh.write(salt.utils.stringutils.to_str(template_module))
+                fh.flush()
+                os.fsync(fh.fileno())
+
+        for util_dir in self.util_dirs:
+            utils_file = os.path.join(util_dir, f"{self.utils_name}.py")
+            self.util_files = utils_file
+
+            with salt.utils.files.fopen(utils_file, "w") as fh:
+                fh.write(salt.utils.stringutils.to_str(loader_template_utils))
+                fh.flush()
+                os.fsync(fh.fileno())
+
+    def tearDown(self):
+        for path in self.util_dirs + self.module_dirs:
+
+            shutil.rmtree(path)
+            if os.path.isdir(path):
+                shutil.rmtree(path)
+
+        if self.module_name in sys.modules:
+            del sys.modules[self.module_name]
+        if self.utils_name in sys.modules:
+            del sys.modules[self.utils_name]
+
+        del self.module_dirs
+        del self.util_dirs
+        del self.module_files
+
+    @classmethod
+    def tearDownClass(cls):
+        del cls.opts
+
+    def _load_random(self, loader):
+       
+        while not self.stop_event.is_set():
+            loader.reload_modules()
+            time.sleep(random.randint(0,5)/1000)
+
+
+
+    def test_load_working_as_expected(self):
+        threads = []
+        timeout = 10
+        loader = salt.loader.LazyLoader(
+            [self.module_dir],
+            self.opts,
+            tag="module",
+            extra_module_dirs=[self.utils_dir],
+        )
+
+        loader.reload_modules()
+        base_module = sys.modules["salt.loaded.ext.module.lazyloaderthreadsafety"]
+
+        for i in range(0, self.minions):
+            opts = copy.deepcopy(self.opts)
+            opts["id"] = f"minion_{i}"
+            opts["subproxy"] = True
+            local = threading.local()
+            loader = salt.loader.LazyLoader(
+                [self.module_dirs[i]],
+                opts,
+                tag="module",
+                extra_module_dirs=[self.util_dirs[i]],
+            )
+
+            threads.append([threading.Thread(target=self._load_random, args=(loader,), daemon=True), loader])
+
+        [x[0].start() for x in threads]
+
+        start_time = time.time()
+
+        time.sleep(2)
+        cur_modules = sys.modules.copy()
+        print([x for x in cur_modules.keys() if "salt.loaded.ext" in x])
+        module_dir = cur_modules["minion_0.salt.loaded.ext.module.lazyloaderthreadsafety"]
+        other_module_dir = cur_modules["minion_1.salt.loaded.ext.module.lazyloaderthreadsafety"]
+
+        while time.time() - start_time < timeout:
+            modules = sys.modules.copy()
+            assert id(base_module) == id(modules["salt.loaded.ext.module.lazyloaderthreadsafety"])
+            assert id(base_module) != id(modules["minion_0.salt.loaded.ext.module.lazyloaderthreadsafety"])
+            assert id(base_module) != id(modules["minion_1.salt.loaded.ext.module.lazyloaderthreadsafety"])
+
+            assert id(module_dir) == id(modules["minion_0.salt.loaded.ext.module.lazyloaderthreadsafety"])
+            assert id(other_module_dir) == id(modules["minion_1.salt.loaded.ext.module.lazyloaderthreadsafety"])
+
+
+        self.stop_event.set()
+
+        [x[0].join() for x in threads]
+        cnt = 0
+        for t in threads:
+            print(t[1].opts["id"], t[1].module_dirs, self.module_dirs[cnt])
+            assert t[1]["lazyloaderthreadsafety.test"]() == self.module_dirs[cnt]
+            cnt += 1
+
+        m1_loader = salt.loader.LazyLoader(
+            [self.module_dir],
+            self.opts,
+            tag="module",
+            extra_module_dirs=[self.utils_dir],
+        )
+        print("WHAT" ,m1_loader.file_mapping)
+        m1_loader.reload_modules()
+        m1_loader["lazyloaderthreadsafety.test"]() == self.module_dir
+
+        assert id(base_module) == id(modules["salt.loaded.ext.module.lazyloaderthreadsafety"])
+        assert "minion_0.salt.loaded.ext.module.lazyloaderthreadsafety" not in sys.modules
+
+
+
+        assert True

@@ -3611,15 +3611,21 @@ class Minion(MinionBase):
             if proxy_target not in self.deltaproxy_objs:
                 raise salt.ext.tornado.gen.Return()
             _minion = self.deltaproxy_objs[proxy_target]
+            _delta_proxy = True
         else:
             _minion = self
+            _delta_proxy = False
 
         log.debug("Minion of '%s' is handling event tag '%s'", self.opts["master"], tag)
         if tag.startswith("module_refresh"):
-            _minion.module_refresh(
-                force_refresh=data.get("force_refresh", False),
-                notify=data.get("notify", False),
-            )
+            if not _delta_proxy:
+                _minion.module_refresh(
+                    force_refresh=data.get("force_refresh", False),
+                    notify=data.get("notify", False),
+                )
+            else:
+                yield GLOBAL_DEVICE_QUEUE.put({"name": data["proxy_target"], "status": "module_refresh", "data": {"force_refresh": data.get("force_refresh", False), "clean_cache": data.get("clean_cache", False)}})
+
         elif tag.startswith("__master_req_channel_payload"):
             request_id, job_master = tag.rsplit("/", 2)[1:]
             if job_master == self.opts["master"]:
@@ -3667,16 +3673,22 @@ class Minion(MinionBase):
                     request_id,
                 )
         elif tag.startswith("pillar_refresh"):
-            yield _minion.pillar_refresh(
-                force_refresh=data.get("force_refresh", False),
-                clean_cache=data.get("clean_cache", False),
-            )
+            if not _delta_proxy:
+                yield _minion.pillar_refresh(
+                    force_refresh=data.get("force_refresh", False),
+                    clean_cache=data.get("clean_cache", False),
+                )
+            else:
+                yield GLOBAL_DEVICE_QUEUE.put({"name": data["proxy_target"], "status": "pillar_refresh", "data": {"force_refresh": data.get("force_refresh", False), "clean_cache": data.get("clean_cache", False)}})
         elif tag.startswith("beacons_refresh"):
             _minion.beacons_refresh()
         elif tag.startswith("matchers_refresh"):
             _minion.matchers_refresh()
         elif tag.startswith("manage_schedule"):
-            _minion.manage_schedule(tag, data)
+            if not _delta_proxy:
+                _minion.manage_schedule(tag, data)
+            else:
+                yield GLOBAL_DEVICE_QUEUE.put({"name": data["proxy_target"], "status": "manage_schedule", "data": data})
         elif tag.startswith("manage_beacons"):
             _minion.manage_beacons(tag, data)
         elif tag.startswith("grains_refresh"):

@@ -274,7 +274,9 @@ class LazyLoader(salt.utils.lazy.LazyDict):
                 self.pack[i] = self.pack[i].value()
         if opts is None:
             opts = {}
-        opts = copy.deepcopy(opts)
+        if isinstance(opts, dict):
+            opts = copy.deepcopy(opts)
+
         for i in ["pillar", "grains"]:
             if i in opts and isinstance(
                 opts[i], salt.loader.context.NamedLoaderContext
@@ -347,6 +349,8 @@ class LazyLoader(salt.utils.lazy.LazyDict):
         _generate_module(f"{self.loaded_base_name}.int.{tag}")
         _generate_module(f"{self.loaded_base_name}.ext")
         _generate_module(f"{self.loaded_base_name}.ext.{tag}")
+        if self.tag != "metaproxy" and self.opts.get("subproxy", False):
+            self.loaded_base_name = f"{self.opts['id']}.{self.loaded_base_name}"
 
     def __enter__(self):
         return self
@@ -699,16 +703,16 @@ class LazyLoader(salt.utils.lazy.LazyDict):
                 self.context_dict, "pillar"
             )
 
-        mod_opts = {}
-        for key, val in list(opts.items()):
-            if key == "logger":
-                continue
-            mod_opts[key] = val
+        #mod_opts = {}
+        #for key, val in list(opts.items()):
+        #    if key == "logger":
+        #        continue
+        #    mod_opts[key] = val
 
         if "__opts__" not in self.pack:
-            self.pack["__opts__"] = mod_opts
+            self.pack["__opts__"] = opts
 
-        return mod_opts
+        return opts
 
     def _iter_files(self, mod_name):
         """
@@ -775,6 +779,7 @@ class LazyLoader(salt.utils.lazy.LazyDict):
                     del sys.path_importer_cache[directory]
 
     def _load_module(self, name):
+        off_base = False
         mod = None
         fpath, suffix = self.file_mapping[name][:2]
         # if the fpath has `.cpython-3x` in it, but the running Py version
@@ -859,40 +864,109 @@ class LazyLoader(salt.utils.lazy.LazyDict):
                     file_finder = importlib.machinery.FileFinder(
                         fpath_dirname, *loader_details
                     )
-                    spec = file_finder.find_spec(mod_namespace)
-                    if spec is None:
-                        raise ImportError()
-                    # TODO: Get rid of load_module in favor of
-                    # exec_module below. load_module is deprecated, but
-                    # loading using exec_module has been causing odd things
-                    # with the magic dunders we pack into the loaded
-                    # modules, most notably with salt-ssh's __opts__.
-                    mod = spec.loader.load_module()
-                    # mod = importlib.util.module_from_spec(spec)
-                    # spec.loader.exec_module(mod)
-                    # pylint: enable=no-member
-                    sys.modules[mod_namespace] = mod
-                    # reload all submodules if necessary
-                    if not self.initial_load:
-                        self._reload_submodules(mod)
+
+                    if self.tag not in ["metaproxy", "grains"] and "salt.loaded.int" in mod_namespace and self.opts.get("subproxy", False):
+                        parent_namespace = ".".join(mod_namespace.split(".")[1:])
+                        if parent_namespace in sys.modules:
+                            mod = sys.modules[parent_namespace]
+
+                    elif self.tag != "metaproxy" and self.opts.get("subproxy", False):
+                        parent_namespace = ".".join(mod_namespace.split(".")[1:])
+                        spec = file_finder.find_spec(mod_namespace)
+                        if spec is None:
+                            raise ImportError()
+                        mod = spec.loader.load_module()
+                        sys.modules[mod_namespace] = mod
+
+                        if self.tag != "grains" and inspect.getsource(mod) == inspect.getsource(sys.modules[parent_namespace]):
+                            del sys.modules[mod_namespace]
+                            mod = sys.modules[parent_namespace]
+                        else:
+                            off_base = True
+
+                        if not self.initial_load:
+                            self._reload_submodules(mod)
+                    
+                    else:
+                        spec = file_finder.find_spec(mod_namespace)
+                        if spec is None:
+                            raise ImportError()
+                        # TODO: Get rid of load_module in favor of
+                        # exec_module below. load_module is deprecated, but
+                        # loading using exec_module has been causing odd things
+                        # with the magic dunders we pack into the loaded
+                        # modules, most notably with salt-ssh's __opts__.
+                        mod = spec.loader.load_module()
+                        sys.modules[mod_namespace] = mod
+
+                        if not self.initial_load:
+                            self._reload_submodules(mod)
+
                 else:
                     # pylint: disable=no-member
-                    loader = MODULE_KIND_MAP[desc[2]](mod_namespace, fpath)
-                    spec = importlib.util.spec_from_file_location(
-                        mod_namespace, fpath, loader=loader
-                    )
-                    if spec is None:
-                        raise ImportError()
-                    # TODO: Get rid of load_module in favor of
-                    # exec_module below. load_module is deprecated, but
-                    # loading using exec_module has been causing odd things
-                    # with the magic dunders we pack into the loaded
-                    # modules, most notably with salt-ssh's __opts__.
-                    mod = self.run(spec.loader.load_module)
-                    # mod = importlib.util.module_from_spec(spec)
-                    # spec.loader.exec_module(mod)
-                    # pylint: enable=no-member
-                    sys.modules[mod_namespace] = mod
+                    if self.tag not in ["metaproxy", "grains"] and "salt.loaded.int" in mod_namespace and self.opts.get("subproxy", False):
+                        parent_namespace = ".".join(mod_namespace.split(".")[1:])
+                        if parent_namespace in sys.modules:
+                            mod = sys.modules[parent_namespace]
+                        else:
+                            ext_ns = f"salt.loaded.ext.{self.tag}.{name}"
+                            if ext_ns in sys.modules:
+                                mod = sys.modules[ext_ns]
+                            else:
+                                for k, v in sys.modules.copy().items():
+                                    if hasattr(v, "__virtualname__"):
+                                        mod_virt_name = f"salt.loaded.int.{self.tag}.{v.__virtualname__}"
+                                    else:
+                                        continue
+                                    if mod_virt_name == parent_namespace:
+                                        mod = sys.modules[k]
+                                        break
+                                if mod is None:
+                                    raise ImportError(f"Could not locate control minion module for {parent_namespace}")
+
+                    elif self.tag != "metaproxy" and self.opts.get("subproxy", False):
+                        parent_namespace = ".".join(mod_namespace.split(".")[1:])
+                        loader = MODULE_KIND_MAP[desc[2]](mod_namespace, fpath)
+                        spec = importlib.util.spec_from_file_location(
+                            mod_namespace, fpath, loader=loader
+                        )
+                        if spec is None:
+                            raise ImportError()
+                        # TODO: Get rid of load_module in favor of
+                        # exec_module below. load_module is deprecated, but
+                        # loading using exec_module has been causing odd things
+                        # with the magic dunders we pack into the loaded
+                        # modules, most notably with salt-ssh's __opts__.
+                        mod = self.run(spec.loader.load_module)
+                        # mod = importlib.util.module_from_spec(spec)
+                        # spec.loader.exec_module(mod)
+                        # pylint: enable=no-member
+                        sys.modules[mod_namespace] = mod
+                        #we assume here, possible wrongly that all modules will have been imported
+                        if self.tag != "grains" and inspect.getsource(mod) == inspect.getsource(sys.modules[parent_namespace]):
+                            del sys.modules[mod_namespace]
+                            mod = sys.modules[parent_namespace]
+                        else:
+                            off_base = True
+
+                    else:
+                        loader = MODULE_KIND_MAP[desc[2]](mod_namespace, fpath)
+                        spec = importlib.util.spec_from_file_location(
+                            mod_namespace, fpath, loader=loader
+                        )
+                        if spec is None:
+                            raise ImportError()
+                        # TODO: Get rid of load_module in favor of
+                        # exec_module below. load_module is deprecated, but
+                        # loading using exec_module has been causing odd things
+                        # with the magic dunders we pack into the loaded
+                        # modules, most notably with salt-ssh's __opts__.
+                        mod = self.run(spec.loader.load_module)
+                        # mod = importlib.util.module_from_spec(spec)
+                        # spec.loader.exec_module(mod)
+                        # pylint: enable=no-member
+                        sys.modules[mod_namespace] = mod
+
         except OSError:
             raise
         except ImportError as exc:
@@ -955,17 +1029,20 @@ class LazyLoader(salt.utils.lazy.LazyDict):
         else:
             mod.__salt_loader__ = loader_context
 
-        if hasattr(mod, "__opts__"):
-            if not isinstance(mod.__opts__, salt.loader.context.NamedLoaderContext):
-                if not hasattr(mod, "__orig_opts__"):
-                    mod.__orig_opts__ = copy.deepcopy(mod.__opts__)
-                mod.__opts__ = copy.deepcopy(mod.__orig_opts__)
-                mod.__opts__.update(self.opts)
-        else:
-            if not hasattr(mod, "__orig_opts__"):
-                mod.__orig_opts__ = {}
-            mod.__opts__ = copy.deepcopy(mod.__orig_opts__)
-            mod.__opts__.update(self.opts)
+        #if hasattr(mod, "__opts__"):
+        #    if not isinstance(mod.__opts__, salt.loader.context.NamedLoaderContext):
+        #        log.info(f"REPLACED {self.opts['id']} - {type(mod.__opts__)}")
+        #        if not hasattr(mod, "__orig_opts__"):
+        #            mod.__orig_opts__ = copy.deepcopy(mod.__opts__)
+        #        mod.__opts__ = copy.deepcopy(mod.__orig_opts__)
+        #        mod.__opts__.update(self.opts)
+        #else:
+        mod.__opts__ = self.opts
+            #if not hasattr(mod, "__orig_opts__"):
+            
+            #mod.__orig_opts__ = {}
+            #mod.__opts__ = copy.deepcopy(mod.__orig_opts__)
+            #mod.__opts__.update(self.opts)
 
         # pack whatever other globals we were asked to
         for p_name, p_value in self.pack.items():
@@ -1108,6 +1185,11 @@ class LazyLoader(salt.utils.lazy.LazyDict):
         # new functions under the existing dictionary.
         mod_names = [module_name] + list(virtual_aliases)
 
+        if self.tag != "metaproxy" and self.opts.get("subproxy",False) and not off_base:
+            base_ns = ".".join(self.loaded_base_name.split(".")[1:])
+        else:
+            base_ns = self.loaded_base_name
+
         for attr in funcs_to_load:
             if attr.startswith("_"):
                 # private functions are skipped
@@ -1117,10 +1199,12 @@ class LazyLoader(salt.utils.lazy.LazyDict):
                 # Not a function!? Skip it!!!
                 continue
 
+
             if (
                 self._only_pack_properly_namespaced_functions
-                and not func.__module__.startswith(self.loaded_base_name)
+                and not func.__module__.startswith(base_ns)
             ):
+
                 # We're not interested in imported functions, only
                 # functions defined(or namespaced) on the loaded module.
                 continue
@@ -1132,6 +1216,7 @@ class LazyLoader(salt.utils.lazy.LazyDict):
             #
             # It default's of course to the found callable attribute name
             # if no alias is defined.
+
             funcname = getattr(mod, "__func_alias__", {}).get(attr, attr)
             for tgt_mod in mod_names:
                 try:

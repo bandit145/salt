@@ -1820,8 +1820,9 @@ def proxy_reconnect(proxy_name, opts=None):
         minion_id = opts.get("proxyid", "") or opts.get("id", "")
         log.info("%s (%s proxy) is down. Restarting.", minion_id, proxy_name)
         __proxy__[proxy_name + ".shutdown"](opts)  # safely close connection
-        __proxy__[proxy_name + ".init"](opts)  # reopen connection
+        res = __proxy__[proxy_name + ".init"](opts)  # reopen connection
         log.debug("Restarted %s (%s proxy)!", minion_id, proxy_name)
+        return res
 
     return True  # success
 

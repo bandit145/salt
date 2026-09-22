@@ -143,7 +143,6 @@ class Schedule:
         utils=None,
         _subprocess_list=None,
     ):
-        self.opts = opts
         self.proxy = proxy
         self.functions = functions
         self.utils = utils or salt.loader.utils(opts)
@@ -152,6 +151,8 @@ class Schedule:
         self.skip_during_range = None
         self.splay = None
         self.enabled = True
+        if self.proxy:
+            self.opts = copy.deepcopy(opts)
         if isinstance(intervals, dict):
             self.intervals = intervals
         else:
@@ -948,7 +949,10 @@ class Schedule:
                             self.opts, self.opts["sock_dir"]
                         )
                     try:
-                        event.fire_event(load, "__schedule_return")
+                        if "local_return" in data and data["local_return"]:
+                            event.fire_event(load, "_local_schedule_return")
+                        else:
+                            event.fire_event(load, "__schedule_return")
                     except Exception as exc:  # pylint: disable=broad-except
                         log.exception(
                             "Unhandled exception firing __schedule_return event"
@@ -1869,6 +1873,8 @@ class Schedule:
                     args=(multiprocessing_enabled, func, data, jid),
                     name=name,
                 )
+                if self.proxy:
+                    proc.minion_id = self.opts["id"]
                 proc.start()
                 self._subprocess_list.add(proc)
         finally:

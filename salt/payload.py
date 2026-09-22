@@ -124,7 +124,10 @@ def dumps(msg, use_bin_type=False):
     """
 
     def ext_type_encoder(obj):
-        if isinstance(obj, int):
+
+        if hasattr(obj,"ext_type_encode"):
+            return obj.ext_type_encode()
+        elif isinstance(obj, int):
             # msgpack can't handle the very long Python longs for jids
             # Convert any very long longs to strings
             return str(obj)

@@ -144,6 +144,9 @@ class SyncWrapper:
                 target=self._target,
                 args=(key, args, kwargs, results, self.io_loop),
             )
+            cur_thread = threading.current_thread()
+            if hasattr(cur_thread, "minion_id"):
+                thread.minion_id = cur_thread.minion_id
             thread.start()
             thread.join()
             if results[0]:

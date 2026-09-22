@@ -31,6 +31,7 @@ import salt.defaults.events
 import salt.payload
 import salt.runner
 import salt.state
+import threading
 import salt.utils.args
 import salt.utils.event
 import salt.utils.extmods
@@ -112,6 +113,9 @@ def _sync(form, saltenv=None, extmod_whitelist=None, extmod_blacklist=None):
         extmod_blacklist=extmod_blacklist,
     )
     # Dest mod_dir is touched? trigger reload if requested
+    thr = threading.current_thread()
+    if hasattr(thr, "minion_id"):
+        log.info(f"TOUCHED: thread_id - {thr.minion_id} - {__opts__['id']} - {type(__opts__)} - {form} - {ret} - {touched}")
     if touched:
         mod_file = os.path.join(__opts__["cachedir"], "module_refresh")
         with salt.utils.files.fopen(mod_file, "a"):
@@ -1215,6 +1219,7 @@ def refresh_modules(**kwargs):
         salt '*' saltutil.refresh_modules
     """
     asynchronous = bool(kwargs.get("async", True))
+
     try:
         if asynchronous:
             ret = __salt__["event.fire"]({}, "module_refresh")
