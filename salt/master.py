@@ -1869,7 +1869,7 @@ class RoutingSessionKeys:
             ),
         )
 
-    def loads(self, payload):
+    def loads(self, payload, **kwargs):
         """
         Decrypt the load of a version 3 minion request.
 
@@ -1901,7 +1901,7 @@ class RoutingSessionKeys:
         else:
             crypticle = salt.crypt.Crypticle(self.opts, key)
         try:
-            return crypticle.loads(payload["load"])
+            return crypticle.loads(payload["load"], {**kwargs, **{"claimed_id": minion_id}})
         except Exception:  # pylint: disable=broad-except
             # A key read while the worker rotated it may be stale; read it
             # again next time.

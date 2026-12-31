@@ -489,7 +489,7 @@ class ReqServerChannel:
         if hasattr(self.transport, "post_fork"):
             self.transport.post_fork(self.handle_message, io_loop, **kwargs)
 
-    async def handle_message(self, payload):
+    async def handle_message(self, payload, **kwargs):
         """
         Handle an incoming request payload (non-pooled / legacy path only).
 
@@ -788,8 +788,9 @@ class ReqServerChannel:
             return True
         return False
 
-    def _decode_payload(self, payload, version):
+    def _decode_payload(self, payload, version, **kwargs):
         # we need to decrypt it
+        log.info(f"DECODE PAYLOAD KWARGS: {kwargs}: {payload}")
         if payload["enc"] == "aes":
             if version > 2:
                 if salt.utils.verify.valid_id(self.opts, payload["id"]):
@@ -801,11 +802,11 @@ class ReqServerChannel:
                     raise SaltDeserializationError("Encountered invalid id")
             else:
                 try:
-                    payload["load"] = self.crypticle.loads(payload["load"])
+                    payload["load"] = self.crypticle.loads(payload["load"], **kwargs)
                 except salt.crypt.AuthenticationError:
                     if not self._update_aes():
                         raise
-                    payload["load"] = self.crypticle.loads(payload["load"])
+                    payload["load"] = self.crypticle.loads(payload["load"], **kwargs)
         return payload
 
     def validate_token(self, payload, required=True):
@@ -1457,7 +1458,7 @@ class PoolRoutingChannel:
         ch.crypticle = getattr(self, "crypticle", None)
         return ch
 
-    async def _handle_clear_auth_local(self, payload, version):
+    async def _handle_clear_auth_local(self, payload, version, **kwargs):
         """
         Run clear-text ``_auth`` the same way :meth:`ReqServerChannel.handle_message`
         does, without forwarding to a worker pool (no IPC client yet).
@@ -1465,7 +1466,7 @@ class PoolRoutingChannel:
         self._ensure_auth_support()
         proxy = self._req_channel_auth_delegate()
         try:
-            payload = ReqServerChannel._decode_payload(proxy, payload, version)
+            payload = ReqServerChannel._decode_payload(proxy, payload, version, **kwargs)
         except Exception as exc:  # pylint: disable=broad-except
             exc_type = type(exc).__name__
             if exc_type == "AuthenticationError":
@@ -1514,7 +1515,7 @@ class PoolRoutingChannel:
         log.error("clear-auth local handler called for non-auth payload: %s", payload)
         return {"error": "Internal routing error", "success": False}
 
-    async def handle_and_route_message(self, payload):
+    async def handle_and_route_message(self, payload, **kwargs):
         """
         Route an incoming request to the appropriate worker pool (pooled path).
 
@@ -1567,7 +1568,7 @@ class PoolRoutingChannel:
             and isinstance(payload.get("load"), dict)
             and payload["load"].get("cmd") == "_auth"
         ):
-            return await self._handle_clear_auth_local(payload, version)
+            return await self._handle_clear_auth_local(payload, version, **kwargs)
 
         try:
             # Simple command-based routing from our routing table
@@ -1585,7 +1586,7 @@ class PoolRoutingChannel:
 
                         # Version 3 minion requests use the minion's session
                         # key, not the master AES key.
-                        decrypted = self.routing_session_keys.loads(payload)
+                        decrypted = self.routing_session_keys.loads(payload, **kwargs)
                         key = (
                             salt.master.SMaster.secrets.get("aes", {})
                             .get("secret", {})
@@ -1660,7 +1661,7 @@ class PoolRoutingChannel:
             return reply
 
         except Exception as exc:  # pylint: disable=broad-except
-            log.error(
+            log.exception(
                 "Error in pool routing: %s",
                 exc,
                 exc_info=True,
@@ -1916,12 +1917,19 @@ class PubServerChannel:
             ret = await self.transport.publish_payload(payload)
         return ret
 
-    def wrap_payload(self, load):
+    def wrap_payload(self, load, **kwargs):
         payload = {"enc": "aes"}
+        cert = None
+        try:
+            cert = self.transport.pub_sock.getpeercert()
+        except:
+            log.exception("WHAT THE HELL?")
+            pass
         if not self.opts.get("cluster_id", None):
             load["serial"] = salt.master.SMaster.get_serial()
         crypticle = _get_crypticle(self.opts, self.aes_key)
-        payload["load"] = crypticle.dumps(load)
+        log.info(f"WAT {load}: {cert}")
+        payload["load"] = crypticle.dumps(load, **{"peer_cert": cert})
         if self.opts["sign_pub_messages"]:
             log.debug("Signing data packet")
             payload["sig_algo"] = self.opts["publish_signing_algorithm"]

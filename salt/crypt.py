@@ -4202,6 +4202,7 @@ class TLSAwareCrypticle(Crypticle):
         """
         import salt.transport.tls_util
 
+        log.info(f"TLS MSG SEND: {peer_cert} {claimed_id}")
         # Check if we can skip AES encryption
         if salt.transport.tls_util.can_skip_aes_encryption(
             self.opts, peer_cert=peer_cert, claimed_id=claimed_id
@@ -4242,6 +4243,7 @@ class TLSAwareCrypticle(Crypticle):
 
         # Check if data has TLS marker (was sent without AES)
         if data.startswith(self.TLS_MARKER):
+            log.info(f"TLS MSG RECV: {peer_cert['subject']} {claimed_id}")
             # Verify TLS optimization is valid for this connection
             if not salt.transport.tls_util.can_skip_aes_encryption(
                 self.opts, peer_cert=peer_cert, claimed_id=claimed_id

@@ -66,7 +66,7 @@ def can_skip_aes_encryption(opts, peer_cert=None, claimed_id=None):
 
     # Check if peer certificate is present
     if peer_cert is None:
-        log.debug("Cannot skip AES: no peer certificate")
+        log.debug(f"Cannot skip AES: no peer certificate: {claimed_id}")
         return False
 
     # If a claimed ID is provided, verify it matches the certificate

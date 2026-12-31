@@ -607,6 +607,11 @@ def ssl_context(ssl_options, server_side=False):
             context.verify_flags |= getattr(ssl.VerifyFlags, flag.upper())
     if "ciphers" in ssl_options:
         context.set_ciphers(ssl_options["ciphers"])
+    if "minimum_version" in ssl_options:
+        context.minimum_version = getattr(ssl.TLSVersion, ssl_options["minimum_version"])
+    if "maximum_verson" in ssl_options:
+        context.maximum_version = getattr(ssl.TLSVersion, ssl_options["maximum_version"])
+    context.options = context.options | ssl.Options.OP_NO_TICKET
     return context
 
 

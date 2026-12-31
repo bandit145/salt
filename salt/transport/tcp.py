@@ -914,6 +914,7 @@ class RequestServer(salt.transport.base.DaemonizedRequestServer):
                 self._socket.listen(self.backlog)
 
     async def handle_message(self, stream, payload, header=None):
+        cert = None
         try:
             cert = stream.socket.getpeercert()
         except AttributeError:
@@ -923,7 +924,8 @@ class RequestServer(salt.transport.base.DaemonizedRequestServer):
                 name = salt.transport.base.common_name(cert)
                 log.debug("Request client cert %r", name)
         payload = self.decode_payload(payload)
-        reply = await self.message_handler(payload)
+        log.info(f"MSG HANDLER: {type(self.message_handler)}:{self.message_handler}")
+        reply = await self.message_handler(payload, **{"peer_cert": cert})
         # XXX Handle StreamClosedError
         stream.write(salt.transport.frame.frame_msg(reply, header=header))
 
@@ -3291,7 +3293,7 @@ class RequestClient(salt.transport.base.RequestClient):
                 # An ipc stream exists before it connects. Retry instead of
                 # returning it closed.
                 stream = None
-                log.warning(
+                log.exception(
                     "TCP Message Client encountered an exception while connecting to"
                     " %s:%s: %r, will reconnect in %d seconds",
                     self.host,
@@ -3364,7 +3366,7 @@ class RequestClient(salt.transport.base.RequestClient):
                                 message_id,
                             )
             except tornado.iostream.StreamClosedError as e:
-                log.debug(
+                log.exception(
                     "tcp stream to %s:%s closed, unable to recv",
                     self.host,
                     self.port,
@@ -3376,7 +3378,7 @@ class RequestClient(salt.transport.base.RequestClient):
                 if self._closing or self._closed:
                     return
                 if self.disconnect_callback is not None:
-                    self.disconnect_callback()
+                    await self.disconnect_callback()
                 stream = self._stream
                 self._stream = None
                 if stream:
